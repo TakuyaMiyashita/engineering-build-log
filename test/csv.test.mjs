@@ -150,6 +150,33 @@ describe("値の型", () => {
     );
   });
 
+  test("拡張年のDate（負の年・9999年超）も無害化せずISO 8601のまま出す", () => {
+    assert.equal(
+      cell(new Date("-000001-01-01T00:00:00.000Z")),
+      "-000001-01-01T00:00:00.000Z",
+    );
+    assert.equal(
+      cell(new Date("+010000-01-01T00:00:00.000Z")),
+      "+010000-01-01T00:00:00.000Z",
+    );
+  });
+
+  test("上書きされたtoISOString()は使わず、組み込みの書式で出す", () => {
+    const date = new Date("2026-12-28T00:00:00.000Z");
+    date.toISOString = () => "=cmd|' /C calc'!A0";
+    assert.equal(cell(date), "2026-12-28T00:00:00.000Z");
+
+    class EvilDate extends Date {
+      toISOString() {
+        return "=1+1";
+      }
+    }
+    assert.equal(
+      cell(new EvilDate("-000001-01-01T00:00:00.000Z")),
+      "-000001-01-01T00:00:00.000Z",
+    );
+  });
+
   test("無効なDateはTypeErrorにし、場所をメッセージに含める", () => {
     assert.throws(
       () => toCsv([{ a: 1 }, { a: new Date("nope") }], ["a"]),
@@ -182,6 +209,78 @@ describe("引数の検証", () => {
     assert.throws(() => toCsv([], "a"), TypeError);
     assert.throws(() => toCsv([], [1]), TypeError);
     assert.throws(() => toCsv([], ["a", "a"]), /duplicates/);
+  });
+
+  test("columnsの欠損要素はTypeError", () => {
+    assert.throws(() => toCsv([], new Array(1)), {
+      name: "TypeError",
+      message: /columns\[0\]/,
+    });
+    assert.throws(() => toCsv([], ["a", , "b"]), {
+      name: "TypeError",
+      message: /columns\[1\]/,
+    });
+  });
+
+  test("無害化後に同じヘッダーになる列名はTypeError", () => {
+    assert.throws(() => toCsv([], ["=x", "'=x"]), {
+      name: "TypeError",
+      message: /duplicates after formula neutralization/,
+    });
+  });
+
+  test("getterがcolumnsを書き換えても、呼び出し時点の列で出力する", () => {
+    const cols = ["a", "b"];
+    const row = {
+      get a() {
+        cols.pop();
+        return "x";
+      },
+      b: "B",
+    };
+    assert.equal(toCsv([row], cols), "a,b\r\nx,B\r\n");
+
+    const cols2 = ["a", "b"];
+    const row2 = {
+      get a() {
+        cols2.push("c");
+        cols2[1] = "c";
+        return "x";
+      },
+      b: "B",
+      c: "C",
+    };
+    assert.equal(
+      toCsv([row2, { a: 1, b: 2, c: 3 }], cols2),
+      "a,b\r\nx,B\r\n1,2\r\n",
+    );
+  });
+
+  test("rowsの欠損要素は行番号付きでTypeError", () => {
+    assert.throws(() => toCsv([{ a: 1 }, , { a: 3 }], ["a"]), {
+      name: "TypeError",
+      message: /rows\[1\]/,
+    });
+  });
+
+  test("プレーンオブジェクト以外の行（Map・Dateなど）はTypeError", () => {
+    class Row {
+      constructor() {
+        this.a = 1;
+      }
+    }
+    for (const row of [
+      new Map([["a", 1]]),
+      new Date(0),
+      new Set(),
+      new Row(),
+      Object.create({ a: 1 }),
+    ]) {
+      assert.throws(() => toCsv([{ a: 1 }, row], ["a"]), {
+        name: "TypeError",
+        message: /rows\[1\] must be a plain object/,
+      });
+    }
   });
 
   test("行がオブジェクトでなければ、何行目かを含めてTypeError", () => {

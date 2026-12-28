@@ -46,10 +46,13 @@ function stringify(value, rowIndex, column) {
   if (value instanceof Date) {
     // 無効な Date の toISOString() は "Invalid time value" という RangeError になり、
     // どのセルが原因か分からないため、場所を含めた TypeError にする。
-    if (Number.isNaN(value.getTime())) {
+    if (Number.isNaN(Date.prototype.getTime.call(value))) {
       throw new TypeError(`${describe(rowIndex, column)} is an invalid Date`);
     }
-    return value.toISOString();
+    // インスタンスやサブクラスで上書きされた toISOString() は任意の文字列
+    // （"=cmd" など）を返せる。formatCell はこの結果を無害化しないので、
+    // 固定書式を返す組み込みの実装を直接呼ぶ。
+    return Date.prototype.toISOString.call(value);
   }
   // オブジェクトは "[object Object]"、配列は "a,b" になってしまうので受け付けない。
   // 必要なら呼び出し側で JSON.stringify などを使って文字列にしてから渡す。
@@ -77,7 +80,21 @@ function escapeField(text) {
 }
 
 function formatCell(value, rowIndex, column) {
-  return escapeField(neutralizeFormula(stringify(value, rowIndex, column)));
+  const text = stringify(value, rowIndex, column);
+  // Date は組み込みの toISOString() による固定書式なので無害化しない。
+  // 拡張年（"-000001-01-01T00:00:00.000Z"）は "-" で始まるが、
+  // 無害化すると "'" が付いて ISO 8601 として読めなくなるため。
+  return escapeField(value instanceof Date ? text : neutralizeFormula(text));
+}
+
+// プロトタイプが Object.prototype か null のものだけを行として受け付ける。
+// Map や Date などは自身の列を持たないことが多く、空行として黙って出力されるため。
+function isPlainObject(value) {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 /**
@@ -91,27 +108,52 @@ export function toCsv(rows, columns) {
   if (!Array.isArray(rows)) {
     throw new TypeError("rows must be an array");
   }
-  if (!Array.isArray(columns) || columns.length === 0) {
+  if (!Array.isArray(columns)) {
     throw new TypeError("columns must be a non-empty array");
   }
-  if (!columns.every((column) => typeof column === "string")) {
-    throw new TypeError("columns must contain only strings");
+  // 値の getter が呼び出し側の columns を書き換えると、ヘッダーと行で列がずれる
+  // （例: getter の中で columns.pop() すると後ろの列の値が欠ける）。
+  // ここで一度だけ写し、以降の検証・ヘッダー・行はすべてこの写しを使う。
+  // slice() や Array.from() は species やイテレーターの上書きの影響を受けるので、
+  // 添字で読む。欠損要素は undefined になり、下の検証で TypeError になる。
+  const length = columns.length;
+  if (length === 0) {
+    throw new TypeError("columns must be a non-empty array");
+  }
+  const cols = new Array(length);
+  for (let i = 0; i < length; i++) {
+    cols[i] = columns[i];
+  }
+  // every() や forEach() は配列の欠損要素（new Array(1) や [a, , b]）を飛ばすので、
+  // 添字で回して欠損も undefined として検証する。
+  for (let i = 0; i < cols.length; i++) {
+    if (typeof cols[i] !== "string") {
+      throw new TypeError(`columns[${i}] must be a string`);
+    }
   }
   // 同じ列名が2回あると、読み込む側で列を区別できないため拒否する。
-  if (new Set(columns).size !== columns.length) {
+  if (new Set(cols).size !== cols.length) {
     throw new TypeError("columns must not contain duplicates");
   }
 
   // ヘッダーも値と同じく無害化する。列名が利用者の入力（カスタム項目名など）から
   // 来る場合、ヘッダーも数式として実行されうるため。
-  const lines = [columns.map((column) => formatCell(column)).join(",")];
+  const headers = cols.map((column) => formatCell(column));
+  // "=x" と "'=x" は無害化するとどちらも "'=x" になり、出力で区別できないので拒否する。
+  if (new Set(headers).size !== headers.length) {
+    throw new TypeError(
+      "columns must not contain duplicates after formula neutralization",
+    );
+  }
+  const lines = [headers.join(",")];
 
-  rows.forEach((row, rowIndex) => {
-    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
+    if (!isPlainObject(row)) {
       throw new TypeError(`rows[${rowIndex}] must be a plain object`);
     }
     lines.push(
-      columns
+      cols
         .map((column) =>
           // row[column] だと "constructor" や "toString" などの列名で
           // プロトタイプのメソッドを拾ってしまうので、自身のプロパティだけを見る。
@@ -123,7 +165,7 @@ export function toCsv(rows, columns) {
         )
         .join(","),
     );
-  });
+  }
 
   return `${lines.join("\r\n")}\r\n`;
 }
