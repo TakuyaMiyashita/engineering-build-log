@@ -127,6 +127,30 @@ describe("CSVインジェクション対策", () => {
   test("ヘッダーも無害化する", () => {
     assert.equal(toCsv([], ["=cmd|' /C calc'!A0"]), "'=cmd|' /C calc'!A0\r\n");
   });
+
+  test("先頭の列名が sep= で始まれば、大文字小文字を問わず ' を付ける", () => {
+    assert.equal(toCsv([], ["sep=;", "b"]), "'sep=;,b\r\n");
+    assert.equal(toCsv([], ["SEP=;"]), "'SEP=;\r\n");
+    assert.equal(toCsv([], ["Sep=|"]), "'Sep=|\r\n");
+    assert.equal(toCsv([], ["sep=,"]), "\"'sep=,\"\r\n");
+    assert.equal(
+      toCsv([{ "sep=;": "=1+1" }], ["sep=;"]),
+      "'sep=;\r\n'=1+1\r\n",
+    );
+  });
+
+  test("sep= で始まっても先頭以外の列名や値はそのまま", () => {
+    assert.equal(toCsv([], ["a", "sep=;"]), "a,sep=;\r\n");
+    assert.equal(cell("sep=;"), "sep=;");
+    assert.equal(toCsv([], ["xsep=;"]), "xsep=;\r\n");
+  });
+
+  test("sep= の無害化後に重複するヘッダーはTypeError", () => {
+    assert.throws(() => toCsv([], ["sep=;", "'sep=;"]), {
+      name: "TypeError",
+      message: /duplicates after formula neutralization/,
+    });
+  });
 });
 
 describe("値の型", () => {
@@ -222,6 +246,19 @@ describe("引数の検証", () => {
     });
   });
 
+  test("プロトタイプから継承した添字で欠損を埋めた列もTypeError", () => {
+    assert.throws(
+      () => toCsv([], Object.setPrototypeOf(new Array(1), { 0: "x" })),
+      { name: "TypeError", message: /columns\[0\]/ },
+    );
+    const holey = ["a", , "c"];
+    Object.setPrototypeOf(holey, Object.assign(Object.create(Array.prototype), { 1: "b" }));
+    assert.throws(() => toCsv([], holey), {
+      name: "TypeError",
+      message: /columns\[1\]/,
+    });
+  });
+
   test("無害化後に同じヘッダーになる列名はTypeError", () => {
     assert.throws(() => toCsv([], ["=x", "'=x"]), {
       name: "TypeError",
@@ -256,6 +293,36 @@ describe("引数の検証", () => {
     );
   });
 
+  test("getterがrowsに行を追加しても、呼び出し時点の行数で止まる", () => {
+    const rows = [];
+    rows.push({
+      get a() {
+        rows.push({ a: "added" });
+        return "x";
+      },
+    });
+    rows.push({ a: "y" });
+    assert.equal(toCsv(rows, ["a"]), "a\r\nx\r\ny\r\n");
+    assert.equal(rows.length, 3);
+  });
+
+  test("getterがrowsから行を減らすと、消えた行は欠損としてTypeError", () => {
+    const rows = [];
+    rows.push(
+      {
+        get a() {
+          rows.pop();
+          return "x";
+        },
+      },
+      { a: "y" },
+    );
+    assert.throws(() => toCsv(rows, ["a"]), {
+      name: "TypeError",
+      message: /rows\[1\]/,
+    });
+  });
+
   test("rowsの欠損要素は行番号付きでTypeError", () => {
     assert.throws(() => toCsv([{ a: 1 }, , { a: 3 }], ["a"]), {
       name: "TypeError",
@@ -275,6 +342,8 @@ describe("引数の検証", () => {
       new Set(),
       new Row(),
       Object.create({ a: 1 }),
+      Object.setPrototypeOf([1, 2], null),
+      Object.setPrototypeOf(["x"], Object.prototype),
     ]) {
       assert.throws(() => toCsv([{ a: 1 }, row], ["a"]), {
         name: "TypeError",

@@ -87,10 +87,17 @@ function formatCell(value, rowIndex, column) {
   return escapeField(value instanceof Date ? text : neutralizeFormula(text));
 }
 
+// Excel は先頭行が "sep=;" のような形だと区切り文字の指定として読み、表示しない。
+// 先頭の列名がこの形だと、以降の行がその区切り文字で再分割され、
+// このモジュールのクォートや無害化と違う位置でセルが切れる（数式対策を迂回しうる）。
+// 大文字小文字は区別せずに判定する。
+const SEPARATOR_DIRECTIVE = /^sep=/i;
+
 // プロトタイプが Object.prototype か null のものだけを行として受け付ける。
 // Map や Date などは自身の列を持たないことが多く、空行として黙って出力されるため。
+// 配列はプロトタイプを null にされても配列のままなので、先に Array.isArray で拒否する。
 function isPlainObject(value) {
-  if (typeof value !== "object" || value === null) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;
   }
   const proto = Object.getPrototypeOf(value);
@@ -115,13 +122,18 @@ export function toCsv(rows, columns) {
   // （例: getter の中で columns.pop() すると後ろの列の値が欠ける）。
   // ここで一度だけ写し、以降の検証・ヘッダー・行はすべてこの写しを使う。
   // slice() や Array.from() は species やイテレーターの上書きの影響を受けるので、
-  // 添字で読む。欠損要素は undefined になり、下の検証で TypeError になる。
+  // 添字で読む。欠損要素は自身の要素があるかで判定する。columns[i] だけで読むと、
+  // プロトタイプに置かれた添字（Object.setPrototypeOf(new Array(1), { 0: "x" })）を
+  // 拾って欠損が検証を通ってしまうため。
   const length = columns.length;
   if (length === 0) {
     throw new TypeError("columns must be a non-empty array");
   }
   const cols = new Array(length);
   for (let i = 0; i < length; i++) {
+    if (!Object.hasOwn(columns, i)) {
+      throw new TypeError(`columns[${i}] must be a string, got a missing element`);
+    }
     cols[i] = columns[i];
   }
   // every() や forEach() は配列の欠損要素（new Array(1) や [a, , b]）を飛ばすので、
@@ -138,8 +150,16 @@ export function toCsv(rows, columns) {
 
   // ヘッダーも値と同じく無害化する。列名が利用者の入力（カスタム項目名など）から
   // 来る場合、ヘッダーも数式として実行されうるため。
-  const headers = cols.map((column) => formatCell(column));
+  // 先頭の列名が区切り文字の指定（"sep=;" など）に見える場合は、数式と同じく
+  // 先頭に "'" を付ける。拒否ではなく無害化を選んだのは、数式の扱いと揃えるためと、
+  // "sep=..." という列名自体は正当なデータでありうるため。
+  const headers = cols.map((column, i) =>
+    i === 0 && SEPARATOR_DIRECTIVE.test(column)
+      ? escapeField(`'${column}`)
+      : formatCell(column),
+  );
   // "=x" と "'=x" は無害化するとどちらも "'=x" になり、出力で区別できないので拒否する。
+  // "sep=;" と "'sep=;" も同様。
   if (new Set(headers).size !== headers.length) {
     throw new TypeError(
       "columns must not contain duplicates after formula neutralization",
@@ -147,7 +167,11 @@ export function toCsv(rows, columns) {
   }
   const lines = [headers.join(",")];
 
-  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+  // 行数は開始時点で固定する。毎回 rows.length を読むと、値の getter が rows に
+  // 行を追加し続けた場合に終わらない。getter が行を減らした場合は、その添字が
+  // 欠損として読まれ、下の検証で TypeError になる。
+  const rowCount = rows.length;
+  for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
     const row = rows[rowIndex];
     if (!isPlainObject(row)) {
       throw new TypeError(`rows[${rowIndex}] must be a plain object`);
