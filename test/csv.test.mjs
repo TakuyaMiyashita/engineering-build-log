@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { toCsv } from "../src/csv.mjs";
+
+// 1列だけの CSV からデータ行（ヘッダーの次の行）を取り出す。
+function cell(value) {
+  return toCsv([{ v: value }], ["v"]).slice("v\r\n".length, -"\r\n".length);
+}
+
+describe("基本形", () => {
+  test("ヘッダーと行をCRLFでつなぎ、最後にもCRLFを付ける", () => {
+    assert.equal(
+      toCsv([{ name: "alice", age: 30 }], ["name", "age"]),
+      "name,age\r\nalice,30\r\n",
+    );
+  });
+
+  test("空のrowsはヘッダーだけ返す", () => {
+    assert.equal(toCsv([], ["name"]), "name\r\n");
+  });
+
+  test("columnsの順で並べ、余分なキーは無視する", () => {
+    assert.equal(
+      toCsv([{ b: 2, a: 1, extra: "x" }], ["a", "b"]),
+      "a,b\r\n1,2\r\n",
+    );
+  });
+
+  test("null・undefined・欠けたキーは空文字", () => {
+    assert.equal(
+      toCsv([{ a: null, b: undefined }], ["a", "b", "c"]),
+      "a,b,c\r\n,,\r\n",
+    );
+  });
+
+  test("プロトタイプのプロパティは読まない", () => {
+    assert.equal(
+      toCsv([{}], ["constructor", "toString", "__proto__"]),
+      "constructor,toString,__proto__\r\n,,\r\n",
+    );
+  });
+
+  test("プロトタイプを持たないオブジェクトも読める", () => {
+    const row = Object.create(null);
+    row.a = "x";
+    assert.equal(toCsv([row], ["a"]), "a\r\nx\r\n");
+  });
+});
+
+describe("RFC 4180 のエスケープ", () => {
+  test("カンマを含む値は囲む", () => {
+    assert.equal(cell("a,b"), '"a,b"');
+  });
+
+  test("ダブルクォートは2つ重ねて囲む", () => {
+    assert.equal(cell('say "hi"'), '"say ""hi"""');
+    assert.equal(cell('"'), '""""');
+  });
+
+  test("LF・CR・CRLFを含む値は改行を保ったまま囲む", () => {
+    assert.equal(cell("a\nb"), '"a\nb"');
+    assert.equal(cell("a\rb"), '"a\rb"');
+    assert.equal(cell("a\r\nb"), '"a\r\nb"');
+  });
+
+  test("特殊文字がなければ囲まない。前後の空白はそのまま残す", () => {
+    assert.equal(cell("plain"), "plain");
+    assert.equal(cell(" padded "), " padded ");
+    assert.equal(cell(""), "");
+  });
+
+  test("ヘッダーもエスケープする", () => {
+    assert.equal(
+      toCsv([{ "a,b": 1, 'q"': 2 }], ["a,b", 'q"']),
+      '"a,b","q"""\r\n1,2\r\n',
+    );
+  });
+});
+
+describe("CSVインジェクション対策", () => {
+  test("= + - @ で始まる文字列は先頭に ' を付ける", () => {
+    assert.equal(cell("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+    assert.equal(cell("+A1"), "'+A1");
+    assert.equal(cell("-A1"), "'-A1");
+    assert.equal(cell("@SUM(A1)"), "'@SUM(A1)");
+  });
+
+  test("TAB・CRで始まる文字列も無害化する", () => {
+    assert.equal(cell("\t=1+1"), "'\t=1+1");
+    assert.equal(cell("\tplain"), "'\tplain");
+    assert.equal(cell("\r=1+1"), "\"'\r=1+1\"");
+  });
+
+  test("先頭の空白・改行の後に数式があっても無害化する", () => {
+    assert.equal(cell(" =1+1"), "' =1+1");
+    assert.equal(cell("   @x"), "'   @x");
+    assert.equal(cell("\n=1+1"), "\"'\n=1+1\"");
+    assert.equal(cell("　=1+1"), "'　=1+1");
+  });
+
+  test("無害化した後にエスケープも行う", () => {
+    assert.equal(
+      cell('=HYPERLINK("http://example.com","x")'),
+      `"'=HYPERLINK(""http://example.com"",""x"")"`,
+    );
+  });
+
+  test("数値だけの文字列は無害化しない", () => {
+    for (const text of ["-1", "+1.5", "-0.5", "+.5", "-1e-7", "1E+3", "42"]) {
+      assert.equal(cell(text), text, text);
+    }
+  });
+
+  test("数値に見えても演算子などを含めば無害化する", () => {
+    assert.equal(cell("-1+2"), "'-1+2");
+    assert.equal(cell("+81-90-1234-5678"), "'+81-90-1234-5678");
+    assert.equal(cell(" -1"), "' -1");
+    assert.equal(cell("-1 "), "'-1 ");
+    assert.equal(cell("-"), "'-");
+  });
+
+  test("途中に = があるだけなら何もしない", () => {
+    assert.equal(cell("a=b"), "a=b");
+  });
+
+  test("ヘッダーも無害化する", () => {
+    assert.equal(toCsv([], ["=cmd|' /C calc'!A0"]), "'=cmd|' /C calc'!A0\r\n");
+  });
+});
+
+describe("値の型", () => {
+  test("数値・真偽値・BigIntを文字列化する", () => {
+    assert.equal(
+      toCsv([{ n: -1, f: 1.5, ok: true, no: false, big: 10n }], [
+        "n",
+        "f",
+        "ok",
+        "no",
+        "big",
+      ]),
+      "n,f,ok,no,big\r\n-1,1.5,true,false,10\r\n",
+    );
+  });
+
+  test("Dateは UTC の ISO 8601 にする", () => {
+    assert.equal(
+      cell(new Date("2026-12-28T09:00:00+09:00")),
+      "2026-12-28T00:00:00.000Z",
+    );
+  });
+
+  test("無効なDateはTypeErrorにし、場所をメッセージに含める", () => {
+    assert.throws(
+      () => toCsv([{ a: 1 }, { a: new Date("nope") }], ["a"]),
+      { name: "TypeError", message: /rows\[1\]\["a"\].*invalid Date/ },
+    );
+  });
+
+  test("NaN・InfinityはTypeError", () => {
+    for (const value of [Number.NaN, Infinity, -Infinity]) {
+      assert.throws(() => cell(value), TypeError, String(value));
+    }
+  });
+
+  test("オブジェクト・配列・関数・SymbolはTypeError", () => {
+    for (const value of [{}, [1, 2], () => 1, Symbol("s"), new String("x")]) {
+      assert.throws(() => cell(value), TypeError);
+    }
+    assert.throws(() => cell([1, 2]), /unsupported type: array/);
+  });
+});
+
+describe("引数の検証", () => {
+  test("rowsが配列でなければTypeError", () => {
+    assert.throws(() => toCsv("nope", ["a"]), TypeError);
+    assert.throws(() => toCsv(undefined, ["a"]), TypeError);
+  });
+
+  test("columnsが空・文字列以外を含む・重複していればTypeError", () => {
+    assert.throws(() => toCsv([], []), TypeError);
+    assert.throws(() => toCsv([], "a"), TypeError);
+    assert.throws(() => toCsv([], [1]), TypeError);
+    assert.throws(() => toCsv([], ["a", "a"]), /duplicates/);
+  });
+
+  test("行がオブジェクトでなければ、何行目かを含めてTypeError", () => {
+    for (const row of [null, undefined, "abc", 1, ["x"]]) {
+      assert.throws(() => toCsv([{ a: 1 }, row], ["a"]), {
+        name: "TypeError",
+        message: /rows\[1\]/,
+      });
+    }
+  });
+});

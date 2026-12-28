@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: ja-JP
+reviews:
+  profile: assertive
+  high_level_summary: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        境界値、エラー時の振る舞い、セキュリティ（特に入力のエスケープと
+        数式インジェクション）を重点的に見てください。
+        指摘には、再現する入力の例を添えてください。
+    - path: "test/**"
+      instructions: |
+        テストが実装の写しになっていないか、仕様を検証できているかを見てください。
