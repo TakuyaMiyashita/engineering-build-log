@@ -124,8 +124,40 @@ describe("CSVインジェクション対策", () => {
     assert.equal(cell("a=b"), "a=b");
   });
 
+  test("全角の ＝ ＋ － ＠ で始まる文字列も先頭に ' を付ける", () => {
+    assert.equal(cell("＝1+1"), "'＝1+1");
+    assert.equal(cell("＋A1"), "'＋A1");
+    assert.equal(cell("－A1"), "'－A1");
+    assert.equal(cell("＠SUM(A1)"), "'＠SUM(A1)");
+  });
+
+  test("全角の数値だけの文字列は例外にせず無害化する", () => {
+    assert.equal(cell("－１"), "'－１");
+    assert.equal(cell("＋1.5"), "'＋1.5");
+  });
+
+  test("先頭の空白・改行の後に全角の記号があっても無害化する", () => {
+    assert.equal(cell(" ＝1+1"), "' ＝1+1");
+    assert.equal(cell("　＋A1"), "'　＋A1");
+    assert.equal(cell("\n－A1"), "\"'\n－A1\"");
+    assert.equal(cell("\t＠x"), "'\t＠x");
+  });
+
+  test("全角の記号が先頭になければ何もしない", () => {
+    assert.equal(cell("合計＝100"), "合計＝100");
+    assert.equal(cell("A＋B"), "A＋B");
+    assert.equal(cell("info＠example.com"), "info＠example.com");
+  });
+
   test("ヘッダーも無害化する", () => {
     assert.equal(toCsv([], ["=cmd|' /C calc'!A0"]), "'=cmd|' /C calc'!A0\r\n");
+  });
+
+  test("全角の記号で始まる列名も無害化する", () => {
+    assert.equal(
+      toCsv([], ["＝1+1", "＋a", "－b", "＠c", "合計＝100"]),
+      "'＝1+1,'＋a,'－b,'＠c,合計＝100\r\n",
+    );
   });
 
   test("先頭の列名が sep= で始まれば、大文字小文字を問わず ' を付ける", () => {
