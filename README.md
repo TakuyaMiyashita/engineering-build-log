@@ -9,7 +9,7 @@ Claude Code などの AI ツールを使った個人開発の成果物をコミ�
 
 | 日付 | テーマ | 成果物 | 記事 |
 | --- | --- | --- | --- |
-| 2026-12 | AI が書いたコードのレビュー | [CSV エクスポート](src/csv.mjs)（テスト40件）と[レビュー記録](experiments/2026-12-ai-code-review/README.md) | [Qiita](https://qiita.com/TakuyaMiyashita/items/4f027512a8e24cda5cc2) |
+| 2026-12 | AI が書いたコードのレビュー | [CSV エクスポート](src/csv.mjs)（テスト45件）と[レビュー記録](experiments/2026-12-ai-code-review/README.md) | [Qiita](https://qiita.com/TakuyaMiyashita/items/4f027512a8e24cda5cc2) |
 
 ## 進め方
 
